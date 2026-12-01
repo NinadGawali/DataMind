@@ -54,6 +54,7 @@ def test_heuristic_uses_repository_rule_for_high_cardinality():
     agent = FeatureEngineeringAgent()
     assert agent._recommend_strategy(profile) == "frequency"
 
+
 def test_preprocessor_handles_mixed_numeric_and_ai_selected_strategies():
     frame = pd.DataFrame({
         "category": ["a", "b", "a", None],
@@ -61,7 +62,7 @@ def test_preprocessor_handles_mixed_numeric_and_ai_selected_strategies():
         "low_card": [0, 1, 2, 1],
         "amount": [1.0, 2.0, 3.0, 4.0],
     })
-    choices = {"category": "one_hot", "region": "frequency", "low_card": "ordinal"}
+    choices = {"category": "one_hot", "region": "frequency", "low_card": "label"}
     preprocessor = make_preprocessor(frame, choices)
     transformed = preprocessor.fit_transform(frame)
     assert transformed.shape[0] == len(frame)
