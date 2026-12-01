@@ -1,0 +1,253 @@
+"""Leakage-conscious, reproducible benchmark for DataMind's encoding agents."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import statistics
+import time
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import sklearn
+from sklearn.datasets import load_breast_cancer
+from sklearn.compose import ColumnTransformer
+from sklearn.preprocessing import OneHotEncoder, StandardScaler, OrdinalEncoder
+from sklearn.impute import SimpleImputer
+from sklearn.pipeline import Pipeline
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, roc_auc_score
+from sklearn.linear_model import LogisticRegression
+from sklearn.tree import DecisionTreeClassifier
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.feature_extraction import FeatureHasher
+
+from research.agent import gemini_recommendations
+
+try:
+    from xgboost import XGBClassifier
+except ImportError:
+    XGBClassifier = None
+
+
+def load_dataset(name: str) -> tuple[pd.DataFrame, str]:
+    if name == "breast_cancer":
+        bunch = load_breast_cancer(as_frame=True)
+        df = bunch.frame.copy()
+        return df, "target"
+    if name == "adult":
+        from sklearn.datasets import fetch_openml
+        bunch = fetch_openml(data_id=1590, as_frame=True, parser="auto")
+        df = bunch.frame.copy()
+        target = "class" if "class" in df.columns else str(bunch.target.name)
+        return df, target
+    raise ValueError(f"Unknown dataset: {name}")
+
+
+def profile_columns(train: pd.DataFrame, columns: list[str]) -> list[dict]:
+    result = []
+    for col in columns:
+        s = train[col]
+        counts = s.astype("string").fillna("__MISSING__").value_counts()
+        result.append({
+            "column": col,
+            "dtype": str(s.dtype),
+            "unique_count": int(s.nunique(dropna=True)),
+            "unique_ratio": round(float(s.nunique(dropna=True) / max(len(s), 1)), 5),
+            "missing_rate": round(float(s.isna().mean()), 5),
+            "top_value_share": round(float(counts.iloc[0] / max(len(s), 1)), 5) if len(counts) else 0,
+            "sample_values": [str(x)[:60] for x in counts.index[:5]],
+        })
+    return result
+
+
+def heuristic_choice(profile: dict) -> str:
+    n = profile["unique_count"]
+    ratio = profile["unique_ratio"]
+    top = profile["top_value_share"] * 100
+    name = profile["column"].lower()
+    if n <= 2:
+        return "one_hot"
+    if any(t in name for t in ["rank", "grade", "level", "tier", "size", "priority", "severity"]):
+        return "ordinal"
+    if n <= 8 and ratio <= 0.08:
+        return "one_hot"
+    if n <= 25 and top >= 35:
+        return "frequency"
+    if n > 25:
+        return "frequency"
+    if profile["dtype"].lower() in {"object", "category", "string"} and n <= 12:
+        return "one_hot"
+    return "ordinal"
+
+
+def make_preprocessor(X_train: pd.DataFrame, choices: dict | None = None) -> ColumnTransformer:
+    numeric = X_train.select_dtypes(include=["number"]).columns.tolist()
+    categorical = [c for c in X_train.columns if c not in numeric]
+    transformers = []
+    if numeric:
+        num = Pipeline([("imputer", SimpleImputer(strategy="median")), ("scale", StandardScaler())])
+        transformers.append(("numeric", num, numeric))
+    for col in categorical:
+        strategy = (choices or {}).get(col, "one_hot")
+        if strategy == "one_hot":
+            enc = OneHotEncoder(handle_unknown="ignore")
+            pipe = Pipeline([("imputer", SimpleImputer(strategy="most_frequent")), ("encode", enc)])
+        elif strategy == "ordinal":
+            enc = OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1)
+            pipe = Pipeline([("imputer", SimpleImputer(strategy="most_frequent")), ("encode", enc)])
+        elif strategy == "frequency":
+            # Train-only frequency mapping. Unknown test categories map to zero.
+            from sklearn.preprocessing import FunctionTransformer
+            class FrequencyEncoder:
+                def fit(self, x, y=None):
+                    values = pd.Series(x[:, 0]).astype("string").fillna("__MISSING__")
+                    self.mapping_ = values.value_counts(normalize=True).to_dict()
+                    return self
+                def transform(self, x):
+                    values = pd.Series(x[:, 0]).astype("string").fillna("__MISSING__")
+                    return values.map(self.mapping_).fillna(0).to_numpy().reshape(-1, 1)
+            pipe = Pipeline([("imputer", SimpleImputer(strategy="most_frequent")), ("encode", FrequencyEncoder())])
+        elif strategy == "hashing":
+            # Stable signed hashing is intentionally avoided; use deterministic bucket ids.
+            from sklearn.preprocessing import FunctionTransformer
+            class HashEncoder:
+                def fit(self, x, y=None):
+                    return self
+                def transform(self, x):
+                    import hashlib
+                    vals = pd.Series(x[:, 0]).astype("string").fillna("__MISSING__")
+                    return np.array([int(hashlib.sha256(v.encode()).hexdigest(), 16) % 32 for v in vals]).reshape(-1, 1)
+            pipe = Pipeline([("imputer", SimpleImputer(strategy="most_frequent")), ("encode", HashEncoder())])
+        else:
+            raise ValueError(f"Unsupported encoding: {strategy}")
+        transformers.append((f"cat_{col}", pipe, [col]))
+    return ColumnTransformer(transformers, remainder="drop")
+
+
+def models():
+    result = {
+        "logistic_regression": LogisticRegression(max_iter=2000, random_state=42),
+        "decision_tree": DecisionTreeClassifier(random_state=42),
+        "random_forest": RandomForestClassifier(n_estimators=200, random_state=42, n_jobs=-1),
+    }
+    if XGBClassifier is not None:
+        result["xgboost"] = XGBClassifier(n_estimators=200, max_depth=4, learning_rate=0.05,
+                                           subsample=0.9, colsample_bytree=0.9, random_state=42,
+                                           eval_metric="logloss", n_jobs=-1)
+    return result
+
+
+def evaluate(df: pd.DataFrame, target: str, dataset: str, seed: int, arm: str,
+             choices: dict | None, model_name: str, estimator) -> dict:
+    X = df.drop(columns=[target])
+    y = df[target]
+    # The same row indices are used for all arms for a given dataset/seed.
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, random_state=seed, stratify=y
+    )
+    pre = make_preprocessor(X_train, choices)
+    pipe = Pipeline([("preprocess", pre), ("model", estimator)])
+    start = time.perf_counter()
+    pipe.fit(X_train, y_train)
+    train_seconds = time.perf_counter() - start
+    pred = pipe.predict(X_test)
+    try:
+        proba = pipe.predict_proba(X_test)
+        auc = roc_auc_score(y_test, proba[:, 1]) if proba.shape[1] == 2 else roc_auc_score(y_test, proba, multi_class="ovr", average="weighted")
+    except Exception:
+        auc = float("nan")
+    return {
+        "dataset": dataset, "seed": seed, "arm": arm, "model": model_name,
+        "accuracy": accuracy_score(y_test, pred),
+        "precision_weighted": precision_score(y_test, pred, average="weighted", zero_division=0),
+        "recall_weighted": recall_score(y_test, pred, average="weighted", zero_division=0),
+        "f1_weighted": f1_score(y_test, pred, average="weighted", zero_division=0),
+        "roc_auc_ovr": auc, "training_seconds": train_seconds,
+        "feature_count_after_preprocessing": int(pipe.named_steps["preprocess"].transform(X_train.iloc[:1]).shape[1]),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--datasets", default="breast_cancer,adult")
+    parser.add_argument("--seeds", default="17,42,73,101,202")
+    parser.add_argument("--output-dir", default="research/results")
+    parser.add_argument("--skip-gemini", action="store_true")
+    args = parser.parse_args()
+    out = Path(args.output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    seeds = [int(x) for x in args.seeds.split(",")]
+    rows, audits = [], []
+    dataset_meta = {}
+    for name in args.datasets.split(","):
+        df, target = load_dataset(name)
+        if df[target].isna().any():
+            df = df.loc[df[target].notna()].copy()
+        dataset_meta[name] = {"rows": len(df), "columns": len(df.columns), "target": target}
+        for seed in seeds:
+            X_train, _, _, _ = train_test_split(df.drop(columns=[target]), df[target], test_size=0.2,
+                                                  random_state=seed, stratify=df[target])
+            cat_cols = X_train.select_dtypes(exclude=["number"]).columns.tolist()
+            profiles = profile_columns(X_train, cat_cols)
+            heuristic = {p["column"]: heuristic_choice(p) for p in profiles}
+            arms = [("baseline_onehot", None)]
+            arms.append(("datamind_heuristic", heuristic))
+            if not args.skip_gemini:
+                start = time.perf_counter()
+                try:
+                    decisions, audit = gemini_recommendations(profiles)
+                    latency = time.perf_counter() - start
+                    audits.append({"dataset": name, "seed": seed, "latency_seconds": latency, **audit})
+                    arms.append(("gemini_guided", decisions))
+                except Exception as exc:
+                    audits.append({"dataset": name, "seed": seed, "error": str(exc),
+                                   "latency_seconds": time.perf_counter() - start})
+            for arm, choices in arms:
+                for model_name, estimator in models().items():
+                    try:
+                        rows.append(evaluate(df, target, name, seed, arm, choices, model_name, estimator))
+                    except Exception as exc:
+                        rows.append({"dataset": name, "seed": seed, "arm": arm, "model": model_name, "error": str(exc)})
+    metrics = pd.DataFrame(rows)
+    metrics.to_csv(out / "metrics.csv", index=False)
+    valid = metrics[metrics.get("accuracy").notna()] if "accuracy" in metrics else pd.DataFrame()
+    if not valid.empty:
+        summary = valid.groupby(["dataset", "arm", "model"]).agg(
+            accuracy_mean=("accuracy", "mean"), accuracy_std=("accuracy", "std"),
+            f1_mean=("f1_weighted", "mean"), f1_std=("f1_weighted", "std"),
+            auc_mean=("roc_auc_ovr", "mean"), auc_std=("roc_auc_ovr", "std"),
+            training_seconds_mean=("training_seconds", "mean")
+        ).reset_index()
+        summary.to_csv(out / "summary.csv", index=False)
+    (out / "agent_decisions.jsonl").write_text("".join(json.dumps(x, default=str) + "\n" for x in audits))
+    try:
+        import langchain_google_genai
+        lg_version = getattr(langchain_google_genai, "__version__", "unknown")
+    except Exception:
+        lg_version = "not-installed"
+    metadata = {
+        "python": platform.python_version(), "platform": platform.platform(),
+        "pandas": pd.__version__, "numpy": np.__version__, "scikit_learn": sklearn.__version__,
+        "langchain_google_genai": lg_version, "gemini_model": os.getenv("GEMINI_MODEL", "gemini-3-flash-preview"),
+        "seeds": seeds, "test_size": 0.2, "stratified": True, "datasets": dataset_meta,
+    }
+    (out / "run_metadata.json").write_text(json.dumps(metadata, indent=2))
+    if not valid.empty:
+        best = summary.sort_values("f1_mean", ascending=False).groupby("dataset").head(1)
+        lines = ["# Automatically generated benchmark results", "",
+                 "This report is generated only from successful recorded experimental runs.", "",
+                 "## Best mean F1 by dataset", "",
+                 best.to_markdown(index=False), "",
+                 "## Reproducibility", "",
+                 f"- Seeds: {seeds}", "- Test fraction: 0.20 (stratified)", "- Metric aggregation: mean and standard deviation across seeds.",
+                 "- Raw observations: metrics.csv", "- Agent audit: agent_decisions.jsonl", ""]
+        (out / "results.md").write_text("\n".join(lines))
+    else:
+        (out / "results.md").write_text("# No successful model runs recorded. Inspect metrics.csv for errors.\n")
+
+
+if __name__ == "__main__":
+    main()
