@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from typing import Dict, List
+import hashlib
 
 ALLOWED = {"one_hot", "label", "frequency", "hashing"}
 
@@ -34,7 +35,7 @@ def gemini_recommendations(profiles: List[dict], model_name: str | None = None) 
         "You are a tabular data preprocessing expert. Choose exactly one encoding strategy "
         "for each supplied categorical feature. Return JSON only: "
         '{"decisions":[{"column":"exact column name","strategy":"one_hot|label|frequency|hashing","reason":"brief reason"}]}. '
-        "Use one_hot for nominal low-cardinality features; ordinal only when a genuine order is evident "
+        "Use one_hot for nominal low-cardinality features; label when an ordered feature or compact integer encoding is suitable "
         "from profile/name; frequency for high-cardinality features; hashing only when dimensionality "
         "would otherwise be excessive. Do not infer target relationships. Do not invent columns. "
         "Profiles (target excluded): " + json.dumps(profiles, ensure_ascii=False)
@@ -43,7 +44,7 @@ def gemini_recommendations(profiles: List[dict], model_name: str | None = None) 
     if isinstance(response.content, str):
         raw = response.content
     elif isinstance(response.content, list):
-        raw = "\\n".join(
+        raw = "\n".join(
             str(part.get("text", "")) for part in response.content if isinstance(part, dict) and part.get("text")
         )
     else:
@@ -64,6 +65,8 @@ def gemini_recommendations(profiles: List[dict], model_name: str | None = None) 
         raise ValueError(f"Gemini response missing valid decisions for: {missing}")
     meta = {
         "requested_model": model_name,
+        "prompt": prompt,
+        "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
         "response_metadata": getattr(response, "response_metadata", {}),
         "usage_metadata": getattr(response, "usage_metadata", {}),
         "decisions": audit,
