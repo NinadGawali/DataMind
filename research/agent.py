@@ -57,7 +57,7 @@ def gemini_recommendations(profiles: List[dict], model_name: str | None = None) 
         if not isinstance(item, dict):
             continue
         col, strategy = item.get("column"), item.get("strategy")
-        if col in expected and strategy in ALLOWED and col not in decisions:
+        if isinstance(col, str) and isinstance(strategy, str) and col in expected and strategy in ALLOWED and col not in decisions:
             decisions[col] = strategy
             audit.append({"column": col, "strategy": strategy, "reason": str(item.get("reason", ""))})
     if set(decisions) != expected:
