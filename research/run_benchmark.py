@@ -23,6 +23,7 @@ from sklearn.tree import DecisionTreeClassifier
 from sklearn.ensemble import RandomForestClassifier
 
 from research.agent import gemini_recommendations
+from agents.feature_engineering_agent import FeatureEngineeringAgent
 from sklearn.base import BaseEstimator, TransformerMixin, clone
 from scipy.stats import t, wilcoxon
 
@@ -50,43 +51,6 @@ def load_dataset(name: str) -> tuple[pd.DataFrame, str]:
         target = "survived" if "survived" in df.columns else str(bunch.target.name)
         return df, target
     raise ValueError(f"Unknown dataset: {name}")
-
-
-def profile_columns(train: pd.DataFrame, columns: list[str]) -> list[dict]:
-    result = []
-    for col in columns:
-        s = train[col]
-        counts = s.astype("string").fillna("__MISSING__").value_counts()
-        result.append({
-            "column": col,
-            "dtype": str(s.dtype),
-            "unique_count": int(s.nunique(dropna=True)),
-            "unique_ratio": round(float(s.nunique(dropna=True) / max(len(s), 1)), 5),
-            "missing_rate": round(float(s.isna().mean()), 5),
-            "top_value_share": round(float(counts.iloc[0] / max(len(s), 1)), 5) if len(counts) else 0,
-            "sample_values": [str(x)[:60] for x in counts.index[:5]],
-        })
-    return result
-
-
-def heuristic_choice(profile: dict) -> str:
-    n = profile["unique_count"]
-    ratio = profile["unique_ratio"]
-    top = profile["top_value_share"] * 100
-    name = profile["column"].lower()
-    if n <= 2:
-        return "one_hot"
-    if any(t in name for t in ["rank", "grade", "level", "tier", "size", "priority", "severity"]):
-        return "ordinal"
-    if n <= 8 and ratio <= 0.08:
-        return "one_hot"
-    if n <= 25 and top >= 35:
-        return "frequency"
-    if n > 25:
-        return "frequency"
-    if profile["dtype"].lower() in {"object", "category", "string"} and n <= 12:
-        return "one_hot"
-    return "ordinal"
 
 
 class FrequencyEncoder(BaseEstimator, TransformerMixin):
@@ -197,6 +161,7 @@ def main():
     seeds = [int(x) for x in args.seeds.split(",")]
     rows, audits = [], []
     dataset_meta = {}
+    feature_agent = FeatureEngineeringAgent()
     for name in args.datasets.split(","):
         df, target = load_dataset(name)
         if df[target].isna().any():
@@ -205,14 +170,9 @@ def main():
         for seed in seeds:
             X_train, _, _, _ = train_test_split(df.drop(columns=[target]), df[target], test_size=0.2,
                                                   random_state=seed, stratify=df[target])
-            categorical_cols = X_train.select_dtypes(include=["object", "category", "bool"]).columns.tolist()
-            low_cardinality_numeric = [
-                col for col in X_train.select_dtypes(include=["number"]).columns.tolist()
-                if 1 < int(X_train[col].nunique(dropna=True)) <= 12
-            ]
-            candidate_cols = categorical_cols + [col for col in low_cardinality_numeric if col not in categorical_cols]
-            profiles = profile_columns(X_train, candidate_cols)
-            heuristic = {p["column"]: heuristic_choice(p) for p in profiles}
+            candidate_cols = feature_agent._candidate_columns(X_train)
+            profiles = [feature_agent._column_profile(X_train, col) for col in candidate_cols]
+            heuristic = {p["column"]: feature_agent._recommend_strategy(p) for p in profiles}
             arms = [("baseline_onehot", None)]
             if profiles:
                 arms.append(("datamind_heuristic", heuristic))
