@@ -7,12 +7,12 @@ This benchmark evaluates tabular classification pipelines with identical stratif
 - Heuristic agent: the repository's deterministic profile-based encoding rules from `FeatureEngineeringAgent._recommend_strategy`.
 - Gemini agent: Gemini selects an encoding strategy per candidate feature column from a bounded JSON schema; transformation is implemented by the benchmark, not arbitrary generated Python. Candidate selection and the deterministic baseline call DataMind's actual FeatureEngineeringAgent methods.
 
-All arms use the same train/test split, feature preprocessing fitted on training data, model hyperparameters, and seeds. The target is excluded from agent prompts. Test labels are never sent to Gemini.
+All arms use the same train/test split, feature preprocessing fitted on training data, model hyperparameters, and seeds. The target is excluded from agent prompts. Test labels are never sent to Gemini. For Titanic, `boat` and `body` are excluded because the source dataset includes these outcome-adjacent fields, which can leak survival information.
 
 ## Datasets
 OpenML datasets are loaded via scikit-learn's OpenML interface by dataset ID. Defaults:
 - Adult Census Income (OpenML data_id=1590)
-- Titanic survival (OpenML data_id=40945)
+- Titanic survival (OpenML data_id=40945; post-outcome `boat` and `body` fields excluded)
 - Breast Cancer Wisconsin (scikit-learn built-in numeric-only control)
 
 Set `GEMINI_API_KEY` and `GEMINI_MODEL` to run Gemini arms. Current default is configurable; record the actual returned model identifier and package versions in output metadata.
