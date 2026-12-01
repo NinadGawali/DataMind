@@ -66,4 +66,5 @@ def test_preprocessor_handles_mixed_numeric_and_ai_selected_strategies():
     transformed = preprocessor.fit_transform(frame)
     assert transformed.shape[0] == len(frame)
     assert transformed.shape[1] >= 4
-    assert np.isfinite(np.asarray(transformed, dtype=float)).all()
+    dense = transformed.toarray() if hasattr(transformed, 'toarray') else np.asarray(transformed)
+    assert np.isfinite(dense.astype(float)).all()
