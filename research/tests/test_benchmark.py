@@ -9,6 +9,7 @@ from research.agent import _parse_json
 from agents.feature_engineering_agent import FeatureEngineeringAgent
 from research.run_benchmark import (
     FrequencyEncoder,
+    FactorizeEncoder,
     HashEncoder,
     make_preprocessor,
 )
@@ -33,6 +34,12 @@ def test_frequency_encoder_uses_training_distribution_and_handles_unknown():
     assert result.tolist() == pytest.approx([2 / 3, 1 / 3, 0.0])
     assert clone(encoder)
 
+
+def test_factorize_encoder_matches_sorted_string_factorization_and_unknowns():
+    encoder = FactorizeEncoder()
+    encoder.fit(np.array([[1], [10], [2], [None]], dtype=object))
+    result = encoder.transform(np.array([[1], [10], [2], [None], [99]], dtype=object)).ravel()
+    assert result.tolist() == [0, 1, 2, 3, -1]
 
 def test_hash_encoder_is_deterministic():
     encoder = HashEncoder()
