@@ -50,6 +50,16 @@ def test_hash_encoder_is_deterministic():
     assert first[0] == first[2]
 
 
+def test_candidate_selection_matches_feature_agent_rules():
+    frame = pd.DataFrame({
+        "category": ["a", "b", "a"],
+        "flag": [True, False, True],
+        "small_code": [1, 2, 1],
+        "continuous": [0.1, 0.2, 0.3],
+    })
+    agent = FeatureEngineeringAgent()
+    assert agent._candidate_columns(frame) == ["category", "flag", "small_code"]
+
 def test_heuristic_uses_repository_rule_for_high_cardinality():
     profile = {
         "column": "postal_code",
