@@ -23,7 +23,8 @@ from sklearn.tree import DecisionTreeClassifier
 from sklearn.ensemble import RandomForestClassifier
 
 from research.agent import gemini_recommendations
-from sklearn.base import BaseEstimator, TransformerMixin
+from sklearn.base import BaseEstimator, TransformerMixin, clone
+from scipy.stats import t, wilcoxon
 
 try:
     from xgboost import XGBClassifier
@@ -163,7 +164,7 @@ def evaluate(df: pd.DataFrame, target: str, dataset: str, seed: int, arm: str,
         X, y, test_size=0.2, random_state=seed, stratify=y
     )
     pre = make_preprocessor(X_train, choices)
-    pipe = Pipeline([("preprocess", pre), ("model", estimator)])
+    pipe = Pipeline([("preprocess", pre), ("model", clone(estimator))])
     start = time.perf_counter()
     pipe.fit(X_train, y_train)
     train_seconds = time.perf_counter() - start
@@ -213,7 +214,8 @@ def main():
             profiles = profile_columns(X_train, candidate_cols)
             heuristic = {p["column"]: heuristic_choice(p) for p in profiles}
             arms = [("baseline_onehot", None)]
-            arms.append(("datamind_heuristic", heuristic))
+            if profiles:
+                arms.append(("datamind_heuristic", heuristic))
             if not args.skip_gemini and profiles:
                 start = time.perf_counter()
                 try:
@@ -227,7 +229,10 @@ def main():
                                    "error": str(exc), "latency_seconds": time.perf_counter() - start})
             elif not profiles:
                 audits.append({"dataset": name, "seed": seed, "status": "not_applicable",
-                               "reason": "No categorical feature columns in training split."})
+                               "reason": "No candidate feature columns in training split."})
+            elif args.skip_gemini:
+                audits.append({"dataset": name, "seed": seed, "status": "skipped",
+                               "reason": "Gemini arm disabled by --skip-gemini."})
             for arm, choices in arms:
                 for model_name, estimator in models().items():
                     try:
@@ -245,6 +250,37 @@ def main():
             training_seconds_mean=("training_seconds", "mean")
         ).reset_index()
         summary.to_csv(out / "summary.csv", index=False)
+        # Paired statistical comparison over matched seeds (same split for each arm).
+        comparisons = []
+        for dataset_name in sorted(valid["dataset"].unique()):
+            for model_name in sorted(valid["model"].unique()):
+                subset = valid[(valid["dataset"] == dataset_name) & (valid["model"] == model_name)]
+                wide = subset.pivot(index="seed", columns="arm", values="f1_weighted")
+                for reference in ["baseline_onehot", "datamind_heuristic"]:
+                    if "gemini_guided" not in wide.columns or reference not in wide.columns:
+                        continue
+                    paired = wide[["gemini_guided", reference]].dropna()
+                    diffs = (paired["gemini_guided"] - paired[reference]).to_numpy(dtype=float)
+                    if len(diffs) == 0:
+                        continue
+                    mean_delta = float(np.mean(diffs))
+                    if len(diffs) > 1:
+                        sem = float(np.std(diffs, ddof=1) / np.sqrt(len(diffs)))
+                        margin = float(t.ppf(0.975, df=len(diffs) - 1) * sem)
+                        ci_low, ci_high = mean_delta - margin, mean_delta + margin
+                    else:
+                        ci_low, ci_high = float("nan"), float("nan")
+                    try:
+                        p_value = float(wilcoxon(diffs, alternative="two-sided", method="auto").pvalue)
+                    except ValueError:
+                        p_value = 1.0
+                    comparisons.append({
+                        "dataset": dataset_name, "model": model_name,
+                        "comparison": f"gemini_guided_vs_{reference}", "n_pairs": len(diffs),
+                        "mean_f1_delta": mean_delta, "ci95_low": ci_low,
+                        "ci95_high": ci_high, "wilcoxon_p_value": p_value
+                    })
+        pd.DataFrame(comparisons).to_csv(out / "paired_comparisons.csv", index=False)
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
@@ -269,6 +305,9 @@ def main():
         "pandas": pd.__version__, "numpy": np.__version__, "scikit_learn": sklearn.__version__,
         "langchain_google_genai": lg_version, "gemini_model": os.getenv("GEMINI_MODEL", "gemini-3.8-flash"),
         "seeds": seeds, "test_size": 0.2, "stratified": True, "datasets": dataset_meta,
+        "protocol": "train-only preprocessing; identical stratified splits by dataset/seed; target excluded from LLM profiles",
+        "model_selection": "fixed hyperparameters; no test-set tuning",
+        "dataset_sources": {"adult": "OpenML data_id=1590", "titanic": "OpenML data_id=40945", "breast_cancer": "scikit-learn load_breast_cancer"},
     }
     (out / "run_metadata.json").write_text(json.dumps(metadata, indent=2))
     if not valid.empty:
@@ -279,7 +318,7 @@ def main():
                  best.to_string(index=False), "",
                  "## Reproducibility", "",
                  f"- Seeds: {seeds}", "- Test fraction: 0.20 (stratified)", "- Metric aggregation: mean and standard deviation across seeds.",
-                 "- Raw observations: metrics.csv", "- Agent audit: agent_decisions.jsonl", "- Plots: *_f1_comparison.png", ""]
+                 "- Raw observations: metrics.csv", "- Agent audit: agent_decisions.jsonl", "- Paired tests and confidence intervals: paired_comparisons.csv", "- Plots: *_f1_comparison.png", ""]
         (out / "results.md").write_text("\n".join(lines))
     else:
         (out / "results.md").write_text("# No successful model runs recorded. Inspect metrics.csv for errors.\n")
