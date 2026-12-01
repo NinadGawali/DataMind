@@ -51,6 +51,8 @@ def load_dataset(name: str) -> tuple[pd.DataFrame, str]:
         bunch = fetch_openml(data_id=40945, as_frame=True, parser="auto")
         df = bunch.frame.copy().replace("?", np.nan)
         target = "survived" if "survived" in df.columns else str(bunch.target.name)
+        excluded = [col for col in ["boat", "body"] if col in df.columns]
+        df = df.drop(columns=excluded)
         return df, target
     raise ValueError(f"Unknown dataset: {name}")
 
@@ -189,7 +191,11 @@ def main():
         if df[target].isna().any():
             df = df.loc[df[target].notna()].copy()
         dataset_hash = hashlib.sha256(pd.util.hash_pandas_object(df, index=True).values.tobytes()).hexdigest()
-        dataset_meta[name] = {"rows": len(df), "columns": len(df.columns), "target": target, "dataframe_sha256": dataset_hash}
+        dataset_meta[name] = {
+            "rows": len(df), "columns": len(df.columns), "target": target,
+            "dataframe_sha256": dataset_hash,
+            "excluded_post_outcome_features": ["boat", "body"] if name == "titanic" else []
+        }
         for seed in seeds:
             X_train, _, _, _ = train_test_split(df.drop(columns=[target]), df[target], test_size=0.2,
                                                   random_state=seed, stratify=df[target])
