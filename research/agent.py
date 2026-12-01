@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from typing import Dict, List
 
 ALLOWED = {"one_hot", "ordinal", "frequency", "hashing"}
@@ -30,7 +29,7 @@ def gemini_recommendations(profiles: List[dict], model_name: str | None = None) 
         raise RuntimeError("GEMINI_API_KEY is required for the Gemini experimental arm")
 
     model_name = model_name or os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
-    llm = ChatGoogleGenerativeAI(model=model_name, google_api_key=api_key, temperature=0)
+    llm = ChatGoogleGenerativeAI(model=model_name, google_api_key=api_key, thinking_level="low")
     prompt = (
         "You are a tabular data preprocessing expert. Choose exactly one encoding strategy "
         "for each supplied categorical feature. Return JSON only: "
