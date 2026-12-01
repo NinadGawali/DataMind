@@ -18,7 +18,7 @@ class FeatureEngineeringAgent:
             self.llm = ChatGoogleGenerativeAI(
                 model=settings.gemini_model,
                 google_api_key=settings.gemini_api_key,
-                temperature=0.2,
+                thinking_level="low",
             )
         else:
             self.llm = None
