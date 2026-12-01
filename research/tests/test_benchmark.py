@@ -52,10 +52,10 @@ def test_hash_encoder_is_deterministic():
 
 def test_candidate_selection_matches_feature_agent_rules():
     frame = pd.DataFrame({
-        "category": ["a", "b", "a"],
-        "flag": [True, False, True],
-        "small_code": [1, 2, 1],
-        "continuous": [0.1, 0.2, 0.3],
+        "category": ["a", "b"] * 10,
+        "flag": [True, False] * 10,
+        "small_code": [1, 2] * 10,
+        "continuous": np.linspace(0.1, 2.0, 20),
     })
     agent = FeatureEngineeringAgent()
     assert agent._candidate_columns(frame) == ["category", "flag", "small_code"]
