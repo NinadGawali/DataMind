@@ -92,7 +92,7 @@ def make_preprocessor(X_train: pd.DataFrame, choices: dict | None = None) -> Col
         if strategy == "one_hot":
             enc = OneHotEncoder(handle_unknown="ignore")
             pipe = Pipeline([("imputer", SimpleImputer(strategy="most_frequent")), ("encode", enc)])
-        elif strategy == "ordinal":
+        elif strategy == "label":
             enc = OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1)
             pipe = Pipeline([("imputer", SimpleImputer(strategy="most_frequent")), ("encode", enc)])
         elif strategy == "frequency":
@@ -226,7 +226,7 @@ def main():
             for model_name in sorted(valid["model"].unique()):
                 subset = valid[(valid["dataset"] == dataset_name) & (valid["model"] == model_name)]
                 wide = subset.pivot(index="seed", columns="arm", values="f1_weighted")
-                for reference in ["baseline_onehot", "datamind_heuristic"]:
+                for reference in ["baseline_standard", "datamind_heuristic"]:
                     if "gemini_guided" not in wide.columns or reference not in wide.columns:
                         continue
                     paired = wide[["gemini_guided", reference]].dropna()
@@ -250,7 +250,19 @@ def main():
                         "mean_f1_delta": mean_delta, "ci95_low": ci_low,
                         "ci95_high": ci_high, "wilcoxon_p_value": p_value
                     })
-        pd.DataFrame(comparisons).to_csv(out / "paired_comparisons.csv", index=False)
+        comparison_frame = pd.DataFrame(comparisons)
+        if not comparison_frame.empty:
+            # Holm step-down correction across the reported paired tests.
+            order = comparison_frame["wilcoxon_p_value"].sort_values().index.tolist()
+            adjusted = {}
+            total = len(order)
+            running_max = 0.0
+            for rank, idx in enumerate(order):
+                candidate = min(1.0, (total - rank) * float(comparison_frame.loc[idx, "wilcoxon_p_value"]))
+                running_max = max(running_max, candidate)
+                adjusted[idx] = running_max
+            comparison_frame["wilcoxon_p_holm"] = pd.Series(adjusted)
+        comparison_frame.to_csv(out / "paired_comparisons.csv", index=False)
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
@@ -266,8 +278,8 @@ def main():
             plt.close()
     (out / "agent_decisions.jsonl").write_text("".join(json.dumps(x, default=str) + "\n" for x in audits))
     try:
-        import langchain_google_genai
-        lg_version = getattr(langchain_google_genai, "__version__", "unknown")
+        from importlib.metadata import version
+        lg_version = version("langchain-google-genai")
     except Exception:
         lg_version = "not-installed"
     metadata = {
