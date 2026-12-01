@@ -1,0 +1,9 @@
+numpy
+pandas
+scipy
+scikit-learn
+langchain-google-genai>=4.5.3
+pydantic-settings
+xgboost
+matplotlib
+pytest

@@ -1,0 +1,67 @@
+name: DataMind research benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      datasets:
+        description: "Comma-separated datasets"
+        required: true
+        default: "adult,titanic,breast_cancer"
+        type: string
+      seeds:
+        description: "Comma-separated random seeds"
+        required: true
+        default: "13,17,29,42,57,73,89,101,131,202"
+        type: string
+      gemini_model:
+        description: "Gemini 3 model identifier"
+        required: true
+        default: "gemini-3.8-flash"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_MODEL: ${{ inputs.gemini_model }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: research/requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r research/requirements.txt
+      - name: Verify Gemini credentials
+        shell: bash
+        run: |
+          if [[ -z "$GEMINI_API_KEY" ]]; then
+            echo "Missing repository secret GEMINI_API_KEY."
+            exit 1
+          fi
+      - name: Run unit tests
+        run: python -m pytest -q research/tests
+      - name: Run experiments
+        run: |
+          python -m research.run_benchmark \
+            --datasets "${{ inputs.datasets }}" \
+            --seeds "${{ inputs.seeds }}" \
+            --output-dir research/results
+      - name: Upload experiment outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: datamind-research-results
+          path: research/results/
+          if-no-files-found: warn
+          retention-days: 30
