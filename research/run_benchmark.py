@@ -13,11 +13,11 @@ import pandas as pd
 import sklearn
 from sklearn.datasets import load_breast_cancer
 from sklearn.compose import ColumnTransformer
-from sklearn.preprocessing import OneHotEncoder, StandardScaler, OrdinalEncoder
+from sklearn.preprocessing import OneHotEncoder, StandardScaler, OrdinalEncoder, LabelEncoder
 from sklearn.impute import SimpleImputer
 from sklearn.pipeline import Pipeline
 from sklearn.model_selection import train_test_split
-from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, roc_auc_score
+from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, roc_auc_score, balanced_accuracy_score
 from sklearn.linear_model import LogisticRegression
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.ensemble import RandomForestClassifier
@@ -41,13 +41,13 @@ def load_dataset(name: str) -> tuple[pd.DataFrame, str]:
     if name == "adult":
         from sklearn.datasets import fetch_openml
         bunch = fetch_openml(data_id=1590, as_frame=True, parser="auto")
-        df = bunch.frame.copy()
+        df = bunch.frame.copy().replace("?", np.nan)
         target = "class" if "class" in df.columns else str(bunch.target.name)
         return df, target
     if name == "titanic":
         from sklearn.datasets import fetch_openml
         bunch = fetch_openml(data_id=40945, as_frame=True, parser="auto")
-        df = bunch.frame.copy()
+        df = bunch.frame.copy().replace("?", np.nan)
         target = "survived" if "survived" in df.columns else str(bunch.target.name)
         return df, target
     raise ValueError(f"Unknown dataset: {name}")
@@ -127,6 +127,10 @@ def evaluate(df: pd.DataFrame, target: str, dataset: str, seed: int, arm: str,
     X_train, X_test, y_train, y_test = train_test_split(
         X, y, test_size=0.2, random_state=seed, stratify=y
     )
+    if model_name == "xgboost":
+        target_encoder = LabelEncoder()
+        y_train = target_encoder.fit_transform(y_train.astype(str))
+        y_test = target_encoder.transform(y_test.astype(str))
     pre = make_preprocessor(X_train, choices)
     pipe = Pipeline([("preprocess", pre), ("model", clone(estimator))])
     start = time.perf_counter()
@@ -144,6 +148,10 @@ def evaluate(df: pd.DataFrame, target: str, dataset: str, seed: int, arm: str,
         "precision_weighted": precision_score(y_test, pred, average="weighted", zero_division=0),
         "recall_weighted": recall_score(y_test, pred, average="weighted", zero_division=0),
         "f1_weighted": f1_score(y_test, pred, average="weighted", zero_division=0),
+        "precision_macro": precision_score(y_test, pred, average="macro", zero_division=0),
+        "recall_macro": recall_score(y_test, pred, average="macro", zero_division=0),
+        "f1_macro": f1_score(y_test, pred, average="macro", zero_division=0),
+        "balanced_accuracy": balanced_accuracy_score(y_test, pred),
         "roc_auc_ovr": auc, "training_seconds": train_seconds,
         "feature_count_after_preprocessing": int(pipe.named_steps["preprocess"].transform(X_train.iloc[:1]).shape[1]),
     }
@@ -173,7 +181,7 @@ def main():
             candidate_cols = feature_agent._candidate_columns(X_train)
             profiles = [feature_agent._column_profile(X_train, col) for col in candidate_cols]
             heuristic = {p["column"]: feature_agent._recommend_strategy(p) for p in profiles}
-            arms = [("baseline_onehot", None)]
+            arms = [("baseline_standard", None)]
             if profiles:
                 arms.append(("datamind_heuristic", heuristic))
             if not args.skip_gemini and profiles:
@@ -206,6 +214,8 @@ def main():
         summary = valid.groupby(["dataset", "arm", "model"]).agg(
             accuracy_mean=("accuracy", "mean"), accuracy_std=("accuracy", "std"),
             f1_mean=("f1_weighted", "mean"), f1_std=("f1_weighted", "std"),
+            f1_macro_mean=("f1_macro", "mean"), f1_macro_std=("f1_macro", "std"),
+            balanced_accuracy_mean=("balanced_accuracy", "mean"),
             auc_mean=("roc_auc_ovr", "mean"), auc_std=("roc_auc_ovr", "std"),
             training_seconds_mean=("training_seconds", "mean")
         ).reset_index()
@@ -268,6 +278,8 @@ def main():
         "protocol": "train-only preprocessing; identical stratified splits by dataset/seed; target excluded from LLM profiles",
         "model_selection": "fixed hyperparameters; no test-set tuning",
         "dataset_sources": {"adult": "OpenML data_id=1590", "titanic": "OpenML data_id=40945", "breast_cancer": "scikit-learn load_breast_cancer"},
+        "agent_status_counts": {status: sum(1 for item in audits if item.get("status") == status)
+                                for status in sorted({item.get("status", "unknown") for item in audits})},
     }
     (out / "run_metadata.json").write_text(json.dumps(metadata, indent=2))
     if not valid.empty:
