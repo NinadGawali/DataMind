@@ -58,7 +58,7 @@ def load_dataset(name: str) -> tuple[pd.DataFrame, str]:
 class FrequencyEncoder(BaseEstimator, TransformerMixin):
     """Train-fitted frequency encoder; unseen categories map to zero."""
     def fit(self, x, y=None):
-        values = pd.Series(np.asarray(x).ravel()).astype("string").fillna("__MISSING__")
+        values = pd.Series(np.asarray(x).ravel()).astype("string").fillna("Missing")
         self.mapping_ = values.value_counts(normalize=True).to_dict()
         return self
 
@@ -88,7 +88,7 @@ class HashEncoder(BaseEstimator, TransformerMixin):
     def transform(self, x):
         import hashlib
         values = pd.Series(np.asarray(x).ravel()).astype("string").fillna("__MISSING__")
-        hashed = [int(hashlib.md5(value.encode("utf-8")).hexdigest(), 16) % 32 for value in values]
+        hashed = [int(hashlib.md5(value.encode("utf-8")).hexdigest(), 16) % 16 for value in values]
         return np.asarray(hashed, dtype=float).reshape(-1, 1)
 
 def make_preprocessor(X_train: pd.DataFrame, choices: dict | None = None) -> ColumnTransformer:
@@ -108,12 +108,12 @@ def make_preprocessor(X_train: pd.DataFrame, choices: dict | None = None) -> Col
             enc = OneHotEncoder(handle_unknown="ignore")
             pipe = Pipeline([("imputer", SimpleImputer(strategy="most_frequent")), ("encode", enc)])
         elif strategy == "label":
-            pipe = Pipeline([("imputer", SimpleImputer(strategy="most_frequent")), ("encode", FactorizeEncoder())])
+            pipe = Pipeline([("encode", FactorizeEncoder())])
         elif strategy == "frequency":
             # Fitted on training rows only; unknown test categories map to zero.
-            pipe = Pipeline([("imputer", SimpleImputer(strategy="most_frequent")), ("encode", FrequencyEncoder())])
+            pipe = Pipeline([("encode", FrequencyEncoder())])
         elif strategy == "hashing":
-            pipe = Pipeline([("imputer", SimpleImputer(strategy="most_frequent")), ("encode", HashEncoder())])
+            pipe = Pipeline([("encode", HashEncoder())])
         else:
             raise ValueError(f"Unsupported encoding: {strategy}")
         transformers.append((f"cat_{col}", pipe, [col]))
