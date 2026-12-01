@@ -14,7 +14,7 @@ class DataQualityAgent:
         if settings.gemini_api_key:
             self.llm = ChatGoogleGenerativeAI(
                 model=settings.gemini_model,
-                google_api_key=settings.gemini_api_key,
+                api_key=settings.gemini_api_key,
                 thinking_level="low",
             )
         else:
