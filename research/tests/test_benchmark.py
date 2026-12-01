@@ -6,10 +6,10 @@ import pytest
 from sklearn.base import clone
 
 from research.agent import _parse_json
+from agents.feature_engineering_agent import FeatureEngineeringAgent
 from research.run_benchmark import (
     FrequencyEncoder,
     HashEncoder,
-    heuristic_choice,
     make_preprocessor,
 )
 
@@ -43,16 +43,16 @@ def test_hash_encoder_is_deterministic():
     assert first[0] == first[2]
 
 
-def test_heuristic_uses_frequency_for_high_cardinality():
+def test_heuristic_uses_repository_rule_for_high_cardinality():
     profile = {
         "column": "postal_code",
         "dtype": "object",
         "unique_count": 100,
         "unique_ratio": 0.5,
-        "top_value_share": 0.02,
+        "top_share_percent": 2.0,
     }
-    assert heuristic_choice(profile) == "frequency"
-
+    agent = FeatureEngineeringAgent()
+    assert agent._recommend_strategy(profile) == "frequency"
 
 def test_preprocessor_handles_mixed_numeric_and_ai_selected_strategies():
     frame = pd.DataFrame({
