@@ -12,8 +12,3 @@ langchain-experimental
 python-multipart
 pydantic
 pydantic-settings
-# Reproducible research benchmarks
-ucimlrepo
-matplotlib
-seaborn
-scipy
