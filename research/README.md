@@ -11,8 +11,9 @@ All arms use the same train/test split, feature preprocessing fitted on training
 
 ## Datasets
 OpenML datasets are loaded via scikit-learn's OpenML interface by dataset ID. Defaults:
-- Breast Cancer Wisconsin (sklearn built-in)
 - Adult Census Income (OpenML data_id=1590)
+- Titanic survival (OpenML data_id=40945)
+- Breast Cancer Wisconsin (scikit-learn built-in numeric-only control)
 
 Set `GEMINI_API_KEY` and `GEMINI_MODEL` to run Gemini arms. Current default is configurable; record the actual returned model identifier and package versions in output metadata.
 
@@ -20,8 +21,8 @@ Set `GEMINI_API_KEY` and `GEMINI_MODEL` to run Gemini arms. Current default is c
 ```bash
 pip install -r requirements.txt
 export GEMINI_API_KEY='...'
-export GEMINI_MODEL='gemini-3-flash-preview'
-python -m research.run_benchmark --seeds 17,42,73,101,202 --datasets breast_cancer,adult --output-dir research/results
+export GEMINI_MODEL='gemini-3.8-flash'
+python -m research.run_benchmark --seeds 17,42,73,101,202 --datasets adult,titanic,breast_cancer --output-dir research/results
 ```
 
 To test non-LLM arms only:
