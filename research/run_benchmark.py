@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -14,7 +15,7 @@ import pandas as pd
 import sklearn
 from sklearn.datasets import load_breast_cancer
 from sklearn.compose import ColumnTransformer
-from sklearn.preprocessing import OneHotEncoder, StandardScaler, OrdinalEncoder, LabelEncoder
+from sklearn.preprocessing import OneHotEncoder, StandardScaler, LabelEncoder
 from sklearn.impute import SimpleImputer
 from sklearn.pipeline import Pipeline
 from sklearn.model_selection import train_test_split
@@ -66,6 +67,19 @@ class FrequencyEncoder(BaseEstimator, TransformerMixin):
         return values.map(self.mapping_).fillna(0.0).to_numpy(dtype=float).reshape(-1, 1)
 
 
+class FactorizeEncoder(BaseEstimator, TransformerMixin):
+    """Leakage-safe train-fitted equivalent of DataMind string factorization."""
+    def fit(self, x, y=None):
+        values = pd.Series(np.asarray(x).ravel()).astype("string").fillna("Missing")
+        categories = sorted(values.unique().tolist())
+        self.mapping_ = {value: index for index, value in enumerate(categories)}
+        return self
+
+    def transform(self, x):
+        values = pd.Series(np.asarray(x).ravel()).astype("string").fillna("Missing")
+        encoded = values.map(self.mapping_).fillna(-1).to_numpy(dtype=int)
+        return encoded.reshape(-1, 1)
+
 class HashEncoder(BaseEstimator, TransformerMixin):
     """Stable MD5 bucket encoder matching the project existing strategy."""
     def fit(self, x, y=None):
@@ -94,8 +108,7 @@ def make_preprocessor(X_train: pd.DataFrame, choices: dict | None = None) -> Col
             enc = OneHotEncoder(handle_unknown="ignore")
             pipe = Pipeline([("imputer", SimpleImputer(strategy="most_frequent")), ("encode", enc)])
         elif strategy == "label":
-            enc = OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1)
-            pipe = Pipeline([("imputer", SimpleImputer(strategy="most_frequent")), ("encode", enc)])
+            pipe = Pipeline([("imputer", SimpleImputer(strategy="most_frequent")), ("encode", FactorizeEncoder())])
         elif strategy == "frequency":
             # Fitted on training rows only; unknown test categories map to zero.
             pipe = Pipeline([("imputer", SimpleImputer(strategy="most_frequent")), ("encode", FrequencyEncoder())])
@@ -175,7 +188,8 @@ def main():
         df, target = load_dataset(name)
         if df[target].isna().any():
             df = df.loc[df[target].notna()].copy()
-        dataset_meta[name] = {"rows": len(df), "columns": len(df.columns), "target": target}
+        dataset_hash = hashlib.sha256(pd.util.hash_pandas_object(df, index=True).values.tobytes()).hexdigest()
+        dataset_meta[name] = {"rows": len(df), "columns": len(df.columns), "target": target, "dataframe_sha256": dataset_hash}
         for seed in seeds:
             X_train, _, _, _ = train_test_split(df.drop(columns=[target]), df[target], test_size=0.2,
                                                   random_state=seed, stratify=df[target])
