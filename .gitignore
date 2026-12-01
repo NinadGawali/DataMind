@@ -239,3 +239,5 @@ logs
 
 # Optional
 coverage/
+# Generated research outputs (download from GitHub Actions artifacts)
+research/results/
