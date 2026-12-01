@@ -60,7 +60,7 @@ class ModelTrainingAgent:
             self.llm = ChatGoogleGenerativeAI(
                 model=settings.gemini_model,
                 google_api_key=settings.gemini_api_key,
-                temperature=0.3,
+                thinking_level="low",
             )
         else:
             self.llm = None
