@@ -11,8 +11,10 @@ ALLOWED = {"one_hot", "ordinal", "frequency", "hashing"}
 
 def _parse_json(text: str) -> dict:
     text = text.strip()
-    text = re.sub(r"^\`\`\`(?:json)?", "", text)
-    text = re.sub(r"\`\`\`$", "", text).strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1] if "\n" in text else text[3:]
+    if text.endswith("```"):
+        text = text[:-3].strip()
     value = json.loads(text)
     if not isinstance(value, dict) or not isinstance(value.get("decisions"), list):
         raise ValueError("Gemini response must be a JSON object with a decisions array")
@@ -27,7 +29,7 @@ def gemini_recommendations(profiles: List[dict], model_name: str | None = None) 
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY is required for the Gemini experimental arm")
 
-    model_name = model_name or os.getenv("GEMINI_MODEL", "gemini-3-flash-preview")
+    model_name = model_name or os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
     llm = ChatGoogleGenerativeAI(model=model_name, google_api_key=api_key, temperature=0)
     prompt = (
         "You are a tabular data preprocessing expert. Choose exactly one encoding strategy "
