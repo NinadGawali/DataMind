@@ -112,8 +112,12 @@ class HashEncoder(BaseEstimator, TransformerMixin):
         return np.asarray(hashed, dtype=float).reshape(-1, 1)
 
 def make_preprocessor(X_train: pd.DataFrame, choices: dict | None = None) -> ColumnTransformer:
-    numeric = X_train.select_dtypes(include=["number"]).columns.tolist()
-    categorical = [c for c in X_train.columns if c not in numeric]
+    requested = [c for c in (choices or {}).keys() if c in X_train.columns]
+    categorical = list(dict.fromkeys(
+        requested + [c for c in X_train.select_dtypes(include=["object", "category", "bool"]).columns.tolist()
+                     if c not in requested]
+    ))
+    numeric = [c for c in X_train.select_dtypes(include=["number"]).columns.tolist() if c not in categorical]
     transformers = []
     if numeric:
         num = Pipeline([("imputer", SimpleImputer(strategy="median")), ("scale", StandardScaler())])
@@ -200,8 +204,13 @@ def main():
         for seed in seeds:
             X_train, _, _, _ = train_test_split(df.drop(columns=[target]), df[target], test_size=0.2,
                                                   random_state=seed, stratify=df[target])
-            cat_cols = X_train.select_dtypes(exclude=["number"]).columns.tolist()
-            profiles = profile_columns(X_train, cat_cols)
+            categorical_cols = X_train.select_dtypes(include=["object", "category", "bool"]).columns.tolist()
+            low_cardinality_numeric = [
+                col for col in X_train.select_dtypes(include=["number"]).columns.tolist()
+                if 1 < int(X_train[col].nunique(dropna=True)) <= 12
+            ]
+            candidate_cols = categorical_cols + [col for col in low_cardinality_numeric if col not in categorical_cols]
+            profiles = profile_columns(X_train, candidate_cols)
             heuristic = {p["column"]: heuristic_choice(p) for p in profiles}
             arms = [("baseline_onehot", None)]
             arms.append(("datamind_heuristic", heuristic))
