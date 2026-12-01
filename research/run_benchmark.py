@@ -6,6 +6,7 @@ import json
 import os
 import platform
 import time
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import numpy as np
@@ -160,7 +161,7 @@ def evaluate(df: pd.DataFrame, target: str, dataset: str, seed: int, arm: str,
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--datasets", default="adult,titanic,breast_cancer")
-    parser.add_argument("--seeds", default="17,42,73,101,202")
+    parser.add_argument("--seeds", default="13,17,29,42,57,73,89,101,131,202")
     parser.add_argument("--output-dir", default="research/results")
     parser.add_argument("--skip-gemini", action="store_true")
     args = parser.parse_args()
@@ -278,14 +279,21 @@ def main():
             plt.close()
     (out / "agent_decisions.jsonl").write_text("".join(json.dumps(x, default=str) + "\n" for x in audits))
     try:
-        from importlib.metadata import version
         lg_version = version("langchain-google-genai")
     except Exception:
         lg_version = "not-installed"
+    package_versions = {}
+    for package in ["numpy", "pandas", "scipy", "scikit-learn", "xgboost", "matplotlib", "google-genai", "pydantic-settings", "langchain-google-genai"]:
+        try:
+            package_versions[package] = version(package)
+        except PackageNotFoundError:
+            continue
     metadata = {
         "python": platform.python_version(), "platform": platform.platform(),
         "pandas": pd.__version__, "numpy": np.__version__, "scikit_learn": sklearn.__version__,
         "langchain_google_genai": lg_version, "gemini_model": os.getenv("GEMINI_MODEL", "gemini-3.8-flash"),
+        "package_versions": package_versions,
+        "github_sha": os.getenv("GITHUB_SHA", "not-provided"),
         "seeds": seeds, "test_size": 0.2, "stratified": True, "datasets": dataset_meta,
         "protocol": "train-only preprocessing; identical stratified splits by dataset/seed; target excluded from LLM profiles",
         "model_selection": "fixed hyperparameters; no test-set tuning",
