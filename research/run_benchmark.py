@@ -5,7 +5,6 @@ import argparse
 import json
 import os
 import platform
-import statistics
 import time
 from pathlib import Path
 
@@ -22,9 +21,9 @@ from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_sc
 from sklearn.linear_model import LogisticRegression
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.feature_extraction import FeatureHasher
 
 from research.agent import gemini_recommendations
+from sklearn.base import BaseEstimator, TransformerMixin
 
 try:
     from xgboost import XGBClassifier
@@ -42,6 +41,12 @@ def load_dataset(name: str) -> tuple[pd.DataFrame, str]:
         bunch = fetch_openml(data_id=1590, as_frame=True, parser="auto")
         df = bunch.frame.copy()
         target = "class" if "class" in df.columns else str(bunch.target.name)
+        return df, target
+    if name == "titanic":
+        from sklearn.datasets import fetch_openml
+        bunch = fetch_openml(data_id=40945, as_frame=True, parser="auto")
+        df = bunch.frame.copy()
+        target = "survived" if "survived" in df.columns else str(bunch.target.name)
         return df, target
     raise ValueError(f"Unknown dataset: {name}")
 
@@ -83,6 +88,29 @@ def heuristic_choice(profile: dict) -> str:
     return "ordinal"
 
 
+class FrequencyEncoder(BaseEstimator, TransformerMixin):
+    """Train-fitted frequency encoder; unseen categories map to zero."""
+    def fit(self, x, y=None):
+        values = pd.Series(np.asarray(x).ravel()).astype("string").fillna("__MISSING__")
+        self.mapping_ = values.value_counts(normalize=True).to_dict()
+        return self
+
+    def transform(self, x):
+        values = pd.Series(np.asarray(x).ravel()).astype("string").fillna("__MISSING__")
+        return values.map(self.mapping_).fillna(0.0).to_numpy(dtype=float).reshape(-1, 1)
+
+
+class HashEncoder(BaseEstimator, TransformerMixin):
+    """Stable MD5 bucket encoder matching the project existing strategy."""
+    def fit(self, x, y=None):
+        return self
+
+    def transform(self, x):
+        import hashlib
+        values = pd.Series(np.asarray(x).ravel()).astype("string").fillna("__MISSING__")
+        hashed = [int(hashlib.md5(value.encode("utf-8")).hexdigest(), 16) % 32 for value in values]
+        return np.asarray(hashed, dtype=float).reshape(-1, 1)
+
 def make_preprocessor(X_train: pd.DataFrame, choices: dict | None = None) -> ColumnTransformer:
     numeric = X_train.select_dtypes(include=["number"]).columns.tolist()
     categorical = [c for c in X_train.columns if c not in numeric]
@@ -99,27 +127,9 @@ def make_preprocessor(X_train: pd.DataFrame, choices: dict | None = None) -> Col
             enc = OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1)
             pipe = Pipeline([("imputer", SimpleImputer(strategy="most_frequent")), ("encode", enc)])
         elif strategy == "frequency":
-            # Train-only frequency mapping. Unknown test categories map to zero.
-            from sklearn.preprocessing import FunctionTransformer
-            class FrequencyEncoder:
-                def fit(self, x, y=None):
-                    values = pd.Series(x[:, 0]).astype("string").fillna("__MISSING__")
-                    self.mapping_ = values.value_counts(normalize=True).to_dict()
-                    return self
-                def transform(self, x):
-                    values = pd.Series(x[:, 0]).astype("string").fillna("__MISSING__")
-                    return values.map(self.mapping_).fillna(0).to_numpy().reshape(-1, 1)
+            # Fitted on training rows only; unknown test categories map to zero.
             pipe = Pipeline([("imputer", SimpleImputer(strategy="most_frequent")), ("encode", FrequencyEncoder())])
         elif strategy == "hashing":
-            # Stable signed hashing is intentionally avoided; use deterministic bucket ids.
-            from sklearn.preprocessing import FunctionTransformer
-            class HashEncoder:
-                def fit(self, x, y=None):
-                    return self
-                def transform(self, x):
-                    import hashlib
-                    vals = pd.Series(x[:, 0]).astype("string").fillna("__MISSING__")
-                    return np.array([int(hashlib.sha256(v.encode()).hexdigest(), 16) % 32 for v in vals]).reshape(-1, 1)
             pipe = Pipeline([("imputer", SimpleImputer(strategy="most_frequent")), ("encode", HashEncoder())])
         else:
             raise ValueError(f"Unsupported encoding: {strategy}")
@@ -172,7 +182,7 @@ def evaluate(df: pd.DataFrame, target: str, dataset: str, seed: int, arm: str,
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--datasets", default="breast_cancer,adult")
+    parser.add_argument("--datasets", default="adult,titanic,breast_cancer")
     parser.add_argument("--seeds", default="17,42,73,101,202")
     parser.add_argument("--output-dir", default="research/results")
     parser.add_argument("--skip-gemini", action="store_true")
@@ -195,16 +205,20 @@ def main():
             heuristic = {p["column"]: heuristic_choice(p) for p in profiles}
             arms = [("baseline_onehot", None)]
             arms.append(("datamind_heuristic", heuristic))
-            if not args.skip_gemini:
+            if not args.skip_gemini and profiles:
                 start = time.perf_counter()
                 try:
                     decisions, audit = gemini_recommendations(profiles)
                     latency = time.perf_counter() - start
-                    audits.append({"dataset": name, "seed": seed, "latency_seconds": latency, **audit})
+                    audits.append({"dataset": name, "seed": seed, "status": "success",
+                                   "latency_seconds": latency, **audit})
                     arms.append(("gemini_guided", decisions))
                 except Exception as exc:
-                    audits.append({"dataset": name, "seed": seed, "error": str(exc),
-                                   "latency_seconds": time.perf_counter() - start})
+                    audits.append({"dataset": name, "seed": seed, "status": "failed",
+                                   "error": str(exc), "latency_seconds": time.perf_counter() - start})
+            elif not profiles:
+                audits.append({"dataset": name, "seed": seed, "status": "not_applicable",
+                               "reason": "No categorical feature columns in training split."})
             for arm, choices in arms:
                 for model_name, estimator in models().items():
                     try:
@@ -222,6 +236,19 @@ def main():
             training_seconds_mean=("training_seconds", "mean")
         ).reset_index()
         summary.to_csv(out / "summary.csv", index=False)
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        for dataset_name, data in summary.groupby("dataset"):
+            pivot = data.pivot(index="model", columns="arm", values="f1_mean")
+            ax = pivot.plot(kind="bar", figsize=(10, 5))
+            ax.set_title(f"Weighted F1 comparison - {dataset_name}")
+            ax.set_ylabel("Weighted F1 (mean across seeds)")
+            ax.set_xlabel("Classifier")
+            ax.set_ylim(0, 1)
+            plt.tight_layout()
+            plt.savefig(out / f"{dataset_name}_f1_comparison.png", dpi=180)
+            plt.close()
     (out / "agent_decisions.jsonl").write_text("".join(json.dumps(x, default=str) + "\n" for x in audits))
     try:
         import langchain_google_genai
@@ -231,7 +258,7 @@ def main():
     metadata = {
         "python": platform.python_version(), "platform": platform.platform(),
         "pandas": pd.__version__, "numpy": np.__version__, "scikit_learn": sklearn.__version__,
-        "langchain_google_genai": lg_version, "gemini_model": os.getenv("GEMINI_MODEL", "gemini-3-flash-preview"),
+        "langchain_google_genai": lg_version, "gemini_model": os.getenv("GEMINI_MODEL", "gemini-3.8-flash"),
         "seeds": seeds, "test_size": 0.2, "stratified": True, "datasets": dataset_meta,
     }
     (out / "run_metadata.json").write_text(json.dumps(metadata, indent=2))
@@ -240,10 +267,10 @@ def main():
         lines = ["# Automatically generated benchmark results", "",
                  "This report is generated only from successful recorded experimental runs.", "",
                  "## Best mean F1 by dataset", "",
-                 best.to_markdown(index=False), "",
+                 best.to_string(index=False), "",
                  "## Reproducibility", "",
                  f"- Seeds: {seeds}", "- Test fraction: 0.20 (stratified)", "- Metric aggregation: mean and standard deviation across seeds.",
-                 "- Raw observations: metrics.csv", "- Agent audit: agent_decisions.jsonl", ""]
+                 "- Raw observations: metrics.csv", "- Agent audit: agent_decisions.jsonl", "- Plots: *_f1_comparison.png", ""]
         (out / "results.md").write_text("\n".join(lines))
     else:
         (out / "results.md").write_text("# No successful model runs recorded. Inspect metrics.csv for errors.\n")
