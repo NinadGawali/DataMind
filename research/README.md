@@ -3,7 +3,7 @@
 This benchmark evaluates tabular classification pipelines with identical stratified train/test splits.
 
 ## Experimental arms
-- Baselines: Logistic Regression, Decision Tree, Random Forest, and (when installed) XGBoost with train-only fitted median/mode imputation and one-hot encoding.
+- Standard baseline: Logistic Regression, Decision Tree, Random Forest, and XGBoost with train-only median/mode imputation, scaling of numeric features, and one-hot encoding of categorical features.
 - Heuristic agent: the repository's deterministic profile-based encoding rules from `FeatureEngineeringAgent._recommend_strategy`.
 - Gemini agent: Gemini selects an encoding strategy per candidate feature column from a bounded JSON schema; transformation is implemented by the benchmark, not arbitrary generated Python. Candidate selection and the deterministic baseline call DataMind's actual FeatureEngineeringAgent methods.
 
@@ -22,7 +22,7 @@ Set `GEMINI_API_KEY` and `GEMINI_MODEL` to run Gemini arms. Current default is c
 pip install -r research/requirements.txt
 export GEMINI_API_KEY='...'
 export GEMINI_MODEL='gemini-3.8-flash'
-python -m research.run_benchmark --seeds 17,42,73,101,202 --datasets adult,titanic,breast_cancer --output-dir research/results
+python -m research.run_benchmark --seeds 13,17,29,42,57,73,89,101,131,202 --datasets adult,titanic,breast_cancer --output-dir research/results
 ```
 
 To test non-LLM arms only:
@@ -48,3 +48,6 @@ The benchmark's Gemini arm evaluates LLM-guided categorical encoding with determ
 4. Keep the default datasets and seeds for the first complete run, then download the `datamind-research-results` artifact.
 
 The run produces paired 95% t-confidence intervals and Wilcoxon signed-rank p-values in `paired_comparisons.csv`. With five fixed seeds these are exploratory rather than definitive inferential claims; report the number of paired seeds and avoid overstating significance. The benchmark measures the model training pipeline and Gemini recommendation latency separately.
+
+
+The default ten-seed design supports a more informative paired comparison than a five-seed pilot. It is still a repeated holdout design, not k-fold cross-validation; the fixed random seeds are part of the experiment protocol and are recorded in metadata.
